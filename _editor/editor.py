@@ -41,9 +41,9 @@ ITEM_TAG = r'<div class="(?:video-thumbnail|masonry-item)\b[^>]*'
 HIDDEN = re.compile(ITEM_TAG + r'\sdata-hidden\b')
 ORIENT = re.compile(r'<div class="video-thumbnail\b[^"]*\b(vertical|horizontal)\b')
 WEB_IMAGE = {".jpg", ".jpeg", ".png", ".webp"}
-GALLERY_THUMB_SIZE = 600   # longest side, px
+GALLERY_THUMB_SIZE = 1800  # longest side, px
 VIDEO_THUMB_SIZE = 1280
-IMAGE_THUMB_SIZE = 900    # pictures inside video categories
+IMAGE_THUMB_SIZE = 1800    # pictures inside video categories
 # Never published by the Publish button. (.history is already in .gitignore; naming an ignored
 # folder here too makes `git add` fail, so it is left out.)
 GIT_EXCLUDE = [":(exclude,glob)**/.DS_Store"]
@@ -397,9 +397,16 @@ def unique_path(folder, name):
     return path
 
 
+def image_max_dim(src):
+    out = subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", str(src)],
+                         check=True, capture_output=True, text=True).stdout
+    dims = [int(m) for m in re.findall(r"pixel(?:Width|Height):\s*(\d+)", out)]
+    return max(dims) if dims else 0
+
+
 def sips(src, dest, size=None):
     cmd = ["sips", "-s", "format", "jpeg", "-s", "formatOptions", "85"]
-    if size:
+    if size and image_max_dim(src) > size:
         cmd += ["-Z", str(size)]
     subprocess.run(cmd + [str(src), "--out", str(dest)], check=True, capture_output=True)
 

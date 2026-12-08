@@ -1,6 +1,6 @@
 # Videos live on YouTube — never upload video files to the site repo
-videos/
-Motion/
+/videos/
+/Motion/
 *.mp4
 *.MP4
 *.mov
