@@ -63,6 +63,8 @@ document.addEventListener("click", (e) => {
 
     if (!popupOverlay || !popupImage) return; // Exit if popup elements don't exist
 
+    let popupLoadId = 0;
+
     // Open popup when clicking on any image with data-full attribute
     document.addEventListener('click', function(e) {
       const img = e.target.closest('img[data-full]');
@@ -73,7 +75,9 @@ document.addEventListener("click", (e) => {
 
         const fullSrc = img.getAttribute('data-full');
         if (fullSrc) {
-          popupImage.src = fullSrc;
+          const loadId = ++popupLoadId;
+          // Show already-loaded thumbnail immediately, then upgrade seamlessly to full resolution
+          popupImage.src = img.currentSrc || img.src || fullSrc;
           popupImage.alt = img.alt || 'Gallery Image';
           
           popupOverlay.style.display = 'flex';
@@ -82,6 +86,16 @@ document.addEventListener("click", (e) => {
           requestAnimationFrame(() => {
             popupOverlay.classList.add("show");
           });
+
+          if (fullSrc !== popupImage.src) {
+            const hiRes = new Image();
+            hiRes.onload = function() {
+              if (loadId === popupLoadId && popupOverlay.classList.contains("show")) {
+                popupImage.src = fullSrc;
+              }
+            };
+            hiRes.src = fullSrc;
+          }
         }
       }
     });
@@ -101,6 +115,7 @@ document.addEventListener("click", (e) => {
     });
 
     function closePopup() {
+      popupLoadId++;
       popupOverlay.classList.remove("show");
       setTimeout(() => {
         popupOverlay.style.display = 'none';

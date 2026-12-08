@@ -9,6 +9,7 @@ import html
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -41,9 +42,12 @@ ITEM_TAG = r'<div class="(?:video-thumbnail|masonry-item)\b[^>]*'
 HIDDEN = re.compile(ITEM_TAG + r'\sdata-hidden\b')
 ORIENT = re.compile(r'<div class="video-thumbnail\b[^"]*\b(vertical|horizontal)\b')
 WEB_IMAGE = {".jpg", ".jpeg", ".png", ".webp"}
-GALLERY_THUMB_SIZE = 1800  # longest side, px
+CWEBP_INPUT = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
+CWEBP = shutil.which("cwebp") or ("/opt/homebrew/bin/cwebp" if Path("/opt/homebrew/bin/cwebp").exists() else None)
+GALLERY_THUMB_SIZE = 1200  # longest side, px
 VIDEO_THUMB_SIZE = 1280
-IMAGE_THUMB_SIZE = 1800    # pictures inside video categories
+IMAGE_THUMB_SIZE = 1200    # pictures inside video categories
+FULL_IMAGE_SIZE = 2560     # max longest side for full popup images
 # Never published by the Publish button. (.history is already in .gitignore; naming an ignored
 # folder here too makes `git add` fail, so it is left out.)
 GIT_EXCLUDE = [":(exclude,glob)**/.DS_Store"]
@@ -179,10 +183,10 @@ def item_template(g, nl):
         return g["items"][0]["body"]
     ind = g["indent"]
     if g["kind"] == "gallery":
-        return f'{ind}<div class="masonry-item" data-aos="fade-up"><img src="" data-full="" loading="lazy" alt=""></div>{nl}'
+        return f'{ind}<div class="masonry-item" data-aos="fade-up"><img src="" data-full="" loading="lazy" decoding="async" alt=""></div>{nl}'
     cls = "youtube-thumbnail vertical" if g["row"] == "vertical" else "youtube-thumbnail"
     return (f'{ind}<div class="video-thumbnail {cls}" data-youtube-id="" data-aos="zoom-in-up">{nl}'
-            f'{ind}  <img src="" alt="" loading="lazy" />{nl}{ind}</div>{nl}')
+            f'{ind}  <img src="" alt="" loading="lazy" decoding="async" />{nl}{ind}</div>{nl}')
 
 
 def check_orient(o):
@@ -204,13 +208,13 @@ def mixed_item_text(g, new, nl):
     if new.get("full"):
         ratio = check_ratio(new.get("ratio"))
         return (f'{ind}<div class="video-thumbnail image-thumbnail {orient}" style="aspect-ratio: {ratio}" data-aos="zoom-in-up">{nl}'
-                f'{ind}  <img src="{e(new.get("thumb"))}" data-full="{e(new["full"])}" alt="{e(new.get("title"))}" loading="lazy" />{nl}'
+                f'{ind}  <img src="{e(new.get("thumb"))}" data-full="{e(new["full"])}" alt="{e(new.get("title"))}" loading="lazy" decoding="async" />{nl}'
                 f'{ind}</div>{nl}')
     yt = check_youtube(new.get("youtube"))
     thumb = new.get("thumb") or f"https://i.ytimg.com/vi/{yt}/hqdefault.jpg"
     return (f'{ind}<!-- NEW: {e(new.get("title") or yt)} -->{nl}'
             f'{ind}<div class="video-thumbnail youtube-thumbnail {orient}" data-youtube-id="{yt}" data-aos="zoom-in-up">{nl}'
-            f'{ind}  <img src="{e(thumb)}" alt="{e(new.get("title"))}" loading="lazy" />{nl}'
+            f'{ind}  <img src="{e(thumb)}" alt="{e(new.get("title"))}" loading="lazy" decoding="async" />{nl}'
             f'{ind}</div>{nl}')
 
 
@@ -397,24 +401,41 @@ def unique_path(folder, name):
     return path
 
 
-def image_max_dim(src):
+def image_dims(src):
     out = subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", str(src)],
                          check=True, capture_output=True, text=True).stdout
-    dims = [int(m) for m in re.findall(r"pixel(?:Width|Height):\s*(\d+)", out)]
-    return max(dims) if dims else 0
+    w = re.search(r"pixelWidth:\s*(\d+)", out)
+    h = re.search(r"pixelHeight:\s*(\d+)", out)
+    return (int(w.group(1)), int(h.group(1))) if w and h else (0, 0)
 
 
 def sips(src, dest, size=None):
     cmd = ["sips", "-s", "format", "jpeg", "-s", "formatOptions", "85"]
-    if size and image_max_dim(src) > size:
+    if size and max(image_dims(src)) > size:
         cmd += ["-Z", str(size)]
     subprocess.run(cmd + [str(src), "--out", str(dest)], check=True, capture_output=True)
 
 
+def encode_image(src, dest, size=None, quality=82):
+    if CWEBP and dest.suffix.lower() == ".webp":
+        inp = src
+        if src.suffix.lower() not in CWEBP_INPUT:
+            inp = src.with_name("converted.png")
+            subprocess.run(["sips", "-s", "format", "png", str(src), "--out", str(inp)], check=True, capture_output=True)
+        w, h = image_dims(inp)
+        cmd = [CWEBP, "-quiet", "-q", str(quality), "-m", "4", "-metadata", "icc,exif"]
+        if size and max(w, h) > size:
+            cmd += ["-resize", str(size), "0"] if w >= h else ["-resize", "0", str(size)]
+        subprocess.run(cmd + [str(inp), "-o", str(dest)], check=True, capture_output=True)
+    else:
+        sips(src, dest, size)
+
+
 def upload(kind, filename, data, folder=""):
-    """Save an uploaded image. gallery / image: full image + thumbnail. video: thumbnail only. Returns site-relative paths."""
+    """Save an uploaded image as optimized WebP (or JPEG fallback). Returns site-relative paths."""
     name = safe_name(Path(filename).name)
     stem, ext = Path(name).stem, Path(name).suffix.lower()
+    out_ext = ".webp" if CWEBP else ".jpg"
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / f"upload{ext}"
         src.write_bytes(data)
@@ -424,17 +445,17 @@ def upload(kind, filename, data, folder=""):
             if images not in target.parents:
                 raise ValueError("Bad folder")
             target.mkdir(parents=True, exist_ok=True)
-            if ext in WEB_IMAGE:
-                full = unique_path(target, stem + ext)
-                full.write_bytes(data)
-            else:  # e.g. HEIC, convert so browsers can show it
-                full = unique_path(target, stem + ".jpg")
-                sips(src, full)
-            thumb = unique_path(ROOT / "thumbnails" / "images", f"{full.stem}_thumb.jpg")
-            sips(src, thumb, IMAGE_THUMB_SIZE if kind == "image" else GALLERY_THUMB_SIZE)
+            full = unique_path(target, stem + out_ext)
+            # Keep untouched original locally in _originals/ (gitignored)
+            orig_dir = ROOT / "_originals" / target.relative_to(ROOT)
+            orig_dir.mkdir(parents=True, exist_ok=True)
+            (orig_dir / (full.stem + ext)).write_bytes(data)
+            encode_image(src, full, FULL_IMAGE_SIZE, quality=84)
+            thumb = unique_path(ROOT / "thumbnails" / "images", f"{full.stem}_thumb{out_ext}")
+            encode_image(src, thumb, IMAGE_THUMB_SIZE if kind == "image" else GALLERY_THUMB_SIZE, quality=82)
             return {"full": full.relative_to(ROOT).as_posix(), "thumb": thumb.relative_to(ROOT).as_posix()}
-        thumb = unique_path(ROOT / "thumbnails" / "videos", f"{stem}.jpg")
-        sips(src, thumb, VIDEO_THUMB_SIZE)
+        thumb = unique_path(ROOT / "thumbnails" / "videos", f"{stem}{out_ext}")
+        encode_image(src, thumb, VIDEO_THUMB_SIZE, quality=82)
         return {"thumb": thumb.relative_to(ROOT).as_posix()}
 
 
